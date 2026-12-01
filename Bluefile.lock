@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:3c4da076b4f5ed8604d2b65a6e2acbf0355620f9f166a58ed1cb9f37c7e4b4b5",
+  "manifest": {
+    "schema": 1,
+    "name": "bidama-eigyou",
+    "version": "0.1.0",
+    "needs": {},
+    "when": "anytime",
+    "sources": {},
+    "packages": [
+      "bidamas"
+    ],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": "bidamas/CATALOG.md",
+    "coverage": "gen/test-beside.b"
+  },
+  "sources": {}
+}
