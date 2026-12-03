@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:6f6592b79d6472efa11364ab6e1eaadec4552d4352c8e39bd1ad3f8bc641dd1a",
+  "bluefile_b3": "b3:0a9d0f3dff53f75ce22c13213c4cb8a784df6142e749f780d2c1b808b3d41e55",
   "manifest": {
     "schema": 1,
     "name": "bidama-eigyou",
@@ -19,7 +19,8 @@
         "inputs": [
           "bidamas",
           "heni"
-        ]
+        ],
+        "stage": "ci"
       }
     },
     "apps": {},
