@@ -19,7 +19,7 @@ use("kousei", %i[field flag int_in list_of one_of overlay record_whys required])
 
 use("kyohi", %i[raised refusal])
 use("retsu", %i[first is_empty last rest])
-use("shinsuu", %i[bytes_base64 hex_bytes])
+use("shinsuu", %i[bytes_base64 bytes_hex hex_bytes])
 
 @doc """
 response: Build a response record.
@@ -328,7 +328,7 @@ end
 @doc """
 supervised_child: the body of one supervised handler process: it answers one request and sends [:response, id, response] to the parent; a handler that raises answers 500 with its message.
 
-    procedure?(supervised_child("/health", (r) -> text(200, "ok"))) #=> true
+    procedure?(supervised_child("/health", (_r) -> text(200, "ok"))) #=> true
 """
 def supervised_child(health, handler)
   fn(req, parent, id)
@@ -691,6 +691,42 @@ end
 
 def form_decoded(text)
   decoded(replace(text, "+", " "))
+end
+
+@doc """
+form_unreserved?: the characters RFC 3986 never encodes anywhere, so a form
+body keeps them as themselves.
+"""
+def form_unreserved?(c)
+  contains?(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~",
+    c
+  )
+end
+
+@doc """
+form_encoded: One field's value as application/x-www-form-urlencoded text:
+unreserved characters stay, a space becomes +, and every other byte of the
+UTF-8 encoding becomes %XX — the inverse of form_decoded.
+
+    form_encoded("a b+c") #=> "a+b%2bc"
+"""
+def form_encoded(text)
+  join(
+    map(
+      fn(c)
+        if c == " "
+          "+"
+        elsif form_unreserved?(c)
+          c
+        else
+          join(map((b) -> "%#{bytes_hex([b])}", text_bytes(c)), "")
+        end
+      end,
+      chars(text)
+    ),
+    ""
+  )
 end
 
 def route_methods()
@@ -1707,6 +1743,15 @@ test "body reads text, json and a form, by name or by Content-Type"
   assert raised(() -> body(bad, :xml)) == :bad_option
 end
 
+test "form_encoded is the inverse of form_decoded over its own output"
+  assert form_encoded("a b+c") == "a+b%2bc"
+  assert form_encoded("=&%") == "%3d%26%25"
+  assert form_encoded("who") == "who"
+  assert form_encoded("") == ""
+  assert form_decoded(form_encoded("a b+c=&%精算")) == "a b+c=&%精算"
+  assert form_encoded("精算") == "%e7%b2%be%e7%ae%97"
+end
+
 test "recover turns a raised kind into its status and hides an unknown fault"
   boom = (kind) -> recover((_req) -> raise(kind, "said #{to_s(kind)}"))
   req = request("GET", "/", "")
@@ -2164,7 +2209,7 @@ test "a supervised server's policy fills unset fields from the defaults and its 
   assert get_or({max_restarts: 2}, :max_restarts, 5) == 2
   assert get_or({}, :window_ms, 60000) == 60000
   assert serve_policy_defaults[:max_restarts] == 5
-  assert procedure?(supervised_child("/health", (r) -> text(200, "ok")))
+  assert procedure?(supervised_child("/health", (_r) -> text(200, "ok")))
   assert procedure?(serve_supervised)
   assert procedure?(supervised_loop)
   assert procedure?(supervised_step)
@@ -2178,14 +2223,14 @@ test "a quiet listener: the loop adopts no child and keeps its state", {
   l = http_listen("127.0.0.1:0")
   sup = supervisor(:one_for_one, [], 5, {window_ms: 60000, backoff_ms: [10]})
   health = "/healthz"
-  h = (r) -> text(200, "ok")
+  h = (_r) -> text(200, "ok")
   assert supervised_dispatch(l, health, h, sup, 1).nil?
   state = {waiting: {}, metrics: metrics_empty, next_id: 1}
   assert supervised_step(l, health, h, sup, state) == state
 end
 
 test "a supervised child sends its answer, and a request it cannot answer becomes a 500"
-  ok = supervised_child("/healthz", (r) -> text(200, "fine"))
+  ok = supervised_child("/healthz", (_r) -> text(200, "fine"))
   ok(request("GET", "/x", ""), self, 7)
   got = receive(%i[response _ _], 1000, :none)
   assert got[1] == 7
@@ -2204,7 +2249,7 @@ test "a step takes a settled child's reply out of the mailbox", {
   sup = supervisor(:one_for_one, [], 5, {window_ms: 60000, backoff_ms: [10]})
   send(self, [:response, 99, text(200, "late")])
   state = {waiting: {}, metrics: metrics_empty, next_id: 1}
-  assert supervised_step(l, "/healthz", (r) -> text(200, "ok"), sup, state) ==
+  assert supervised_step(l, "/healthz", (_r) -> text(200, "ok"), sup, state) ==
     state
   assert receive(%i[response _ _], 0, :none) == :none
 end
@@ -2218,7 +2263,7 @@ test "an idle metered turn answers nothing and keeps its metrics", {
   assert serve_metered_once(
     l,
     "/healthz",
-    (r) -> text(200, "ok"),
+    (_r) -> text(200, "ok"),
     10,
     m,
     "svc"
