@@ -696,6 +696,9 @@ end
 @doc """
 form_unreserved?: the characters RFC 3986 never encodes anywhere, so a form
 body keeps them as themselves.
+
+    form_unreserved?("~") #=> true
+    form_unreserved?(" ") #=> false
 """
 def form_unreserved?(c)
   contains?(
