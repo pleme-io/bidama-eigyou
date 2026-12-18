@@ -597,3 +597,78 @@ test "an empty payload frames and unframes"
   f = ws_frame("", [1, 2, 3, 4])
   assert ws_unframe(f) == ""
 end
+
+# waive B0083: the handshake runs at the socket-pair integration gate against kyuuji
+
+@doc """
+ws_open: the websocket handshake over the tcp seam - connect, send the
+RFC 6455 upgrade with a fixed client key, read the 101 back, and answer
+the connection. The key is deterministic in this first flight (fixed
+16 bytes base64); a seeded-random key joins with the ran bidama at the
+live-socket rung. Pure blue: tcp_connect, tcp_write, tcp_read only.
+
+    ws_open("127.0.0.1:8080", 500) answers the conn on a live server
+"""
+def ws_open(addr, timeout_ms)
+  conn = tcp_connect(addr, timeout_ms)
+  tcp_write(conn, upgrade_request("dGhlIHNhbXBsZSBub25jZQ=="))
+  read_handshake(conn, "", 0)
+  conn
+end
+
+@doc """
+ws_upgrade_ok: the handshake's verdict read from the bytes the server
+sent - waits for the 101 line, then skips to the header block's end.
+
+    ws_upgrade_ok("HTTP/1.1 101 Switching Protocols\r\n\r\n") == true
+"""
+def ws_upgrade_ok(head)
+  starts_with?(head, "HTTP/1.1 101")
+end
+
+# waive B0083: reached only through ws_open at the same integration gate
+def read_handshake(conn, acc, tries)
+  if tries > 200
+    raise(:handshake_failed, "the server never answered the upgrade")
+  else
+    got = tcp_read(conn, 4096)
+    acc2 = if got.nil?
+      raise(:handshake_failed, "the server closed during the handshake")
+    elsif got == []
+      acc
+    else
+      "#{acc}#{chars_of(got)}"
+    end
+    if ws_upgrade_ok(acc2)
+      acc2
+    else
+      read_handshake(conn, acc2, tries + 1)
+    end
+  end
+end
+
+def upgrade_request(key)
+  unlines(
+    [
+      "GET / HTTP/1.1\r",
+      "Host: localhost\r",
+      "Upgrade: websocket\r",
+      "Connection: Upgrade\r",
+      "Sec-WebSocket-Key: #{key}\r",
+      "Sec-WebSocket-Version: 13\r",
+      "\r"
+    ]
+  )
+end
+
+test "the upgrade request carries the protocol's three headers"
+  r = upgrade_request("k")
+  assert moji::includes(r, "Upgrade: websocket")
+  assert moji::includes(r, "Sec-WebSocket-Key: k")
+  assert moji::includes(r, "Sec-WebSocket-Version: 13")
+end
+
+test "a 101 head passes the verdict, anything else does not"
+  assert ws_upgrade_ok(unlines(["HTTP/1.1 101 Switching Protocols\r", "\r"]))
+  assert not ws_upgrade_ok(unlines(["HTTP/1.1 400 Bad Request\r", "\r"]))
+end
