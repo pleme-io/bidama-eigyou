@@ -9,7 +9,9 @@ status is data.
     join("http://a.com/b/c/d", "../g") #=> "http://a.com/b/g"
 """
 
+use("baito", %i[bytes_int int_bytes])
 use("eigyou/kyuuji", [:route_methods])
+
 use("kyohi", [:raised])
 
 use(
@@ -33,6 +35,7 @@ use(
 
 use("retsu", %i[all_but_last first if_empty is_empty last push rest])
 use("ronri", [:every])
+use("shinsuu", %i[bit_xor char_from_code code_point_of])
 
 def default_port(scheme)
   if scheme == "http"
@@ -460,4 +463,137 @@ end
 
 test "wire is the transport request uses when none is given: a five-argument procedure"
   assert procedure?(wire)
+end
+
+@doc """
+ws_frame: one RFC 6455 client frame as bytes - opcode (1 text), the
+payload, and a 4-byte mask key; masking is XOR over the key repeating
+every 4 bytes. Pure blue over the bits vocabulary.
+
+    first(ws_frame("hi", [1, 2, 3, 4])) == 129
+"""
+def ws_frame(text, key)
+  payload = char_codes(text)
+  masked = mask_with(payload, key, 0, [])
+  header = ws_header(size_of(payload), true)
+  retsu::concat_lists(header, retsu::concat_lists(key, masked))
+end
+
+@doc """
+ws_unframe: one server frame's bytes back to text - reads the header,
+the length forms (7 bit, 126 two-byte, 127 eight-byte), applies the
+mask when present, and answers the payload as text.
+
+    ws_unframe(ws_frame("hi", [1, 2, 3, 4])) == "hi"
+"""
+def ws_unframe(bytes)
+  _opcode = bytes[0] - 128
+  info = ws_length(bytes, 1)
+  len = first(info)
+  at = second(info)
+  if ws_masked?(bytes[1])
+    key = retsu::take_n(retsu::drop_n(bytes, at), 4)
+    payload = retsu::take_n(retsu::drop_n(bytes, at + 4), len)
+    chars_of(mask_with(payload, key, 0, []))
+  else
+    chars_of(retsu::take_n(retsu::drop_n(bytes, at), len))
+  end
+end
+
+def ws_masked?(b)
+  b >= 128
+end
+
+def ws_header(n, masked)
+  pre = if masked
+    128
+  else
+    0
+  end
+  if n < 126
+    [129, pre + n]
+  elsif n < 65536
+    [129, pre + 126, n / 256, n % 256]
+  else
+    retsu::concat_lists([129, pre + 127], int_bytes(n, 8, :be))
+  end
+end
+
+def ws_length(bytes, at)
+  n7 = bytes[at] % 128
+  if n7 < 126
+    [n7, at + 1]
+  elsif n7 == 126
+    [bytes[at + 1] * 256 + bytes[at + 2], at + 3]
+  else
+    [bytes_int(bytes, at + 1, 8, :be), at + 9]
+  end
+end
+
+def mask_with(xs, key, i, acc)
+  if i >= size_of(xs)
+    reverse(acc)
+  else
+    mask_with(xs, key, i + 1, cons(bit_xor(xs[i], key[i % 4]), acc))
+  end
+end
+
+def size_of(xs)
+  reduce((acc, _x) -> acc + 1, 0, xs)
+end
+
+def char_codes(text)
+  map((c) -> code_point_of(c), chars(text))
+end
+
+def chars_of(codes)
+  str_join(map((n) -> char_from_code(n), codes), "")
+end
+
+def str_join(xs, sep)
+  str_join_more(xs, sep, "", :lead)
+end
+
+def str_join_more(xs, sep, acc, leading)
+  if is_empty(xs)
+    acc
+  elsif leading == :lead
+    str_join_more(rest(xs), sep, "#{acc}#{first(xs)}", :tail)
+  else
+    str_join_more(rest(xs), sep, "#{acc}#{sep}#{first(xs)}", :tail)
+  end
+end
+
+def str_repeat(s, n)
+  str_more(s, n, "")
+end
+
+def str_more(s, n, acc)
+  if n == 0
+    acc
+  else
+    str_more(s, n - 1, "#{acc}#{s}")
+  end
+end
+
+test "a small frame round-trips"
+  f = ws_frame("hi", [1, 2, 3, 4])
+  assert size_of(f) == 2 + 4 + 2
+  assert ws_unframe(f) == "hi"
+end
+
+test "the header's first byte is fin plus opcode 1"
+  assert first(ws_frame("a", [0, 0, 0, 0])) == 129
+end
+
+test "a 200-byte payload takes the two-byte length form"
+  long = str_repeat("x", 200)
+  f = ws_frame(long, [9, 9, 9, 9])
+  assert f[1] % 128 == 126
+  assert ws_unframe(f) == long
+end
+
+test "an empty payload frames and unframes"
+  f = ws_frame("", [1, 2, 3, 4])
+  assert ws_unframe(f) == ""
 end

@@ -6,6 +6,7 @@
     "name": "eigyou",
     "version": "0.1.2",
     "needs": {
+      "baito": "^0.1.0",
       "deeta": "^0.1.0",
       "fairu": "^0.1.0",
       "gamen": "^0.1.0",
