@@ -16,5 +16,17 @@
     "file": "tsuushin.b",
     "find": "  transport(method, url, headers, body, o[:timeout_ms] or 10000)\n",
     "replace": "  transport(method, url, headers, body, o[:timeout_ms] or 60000)\n"
+  },
+  {
+    "name": "a long frame's length is big-endian",
+    "file": "tsuushin.b",
+    "find": "int_bytes(n, 8, :big)",
+    "replace": "int_bytes(n, 8)"
+  },
+  {
+    "name": "the handshake ends with its time",
+    "file": "tsuushin.b",
+    "find": "now_ms > until",
+    "replace": "false"
   }
 ]

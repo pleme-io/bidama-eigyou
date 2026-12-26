@@ -35,7 +35,7 @@ use(
 
 use("retsu", %i[all_but_last first if_empty is_empty last push rest])
 use("ronri", [:every])
-use("shinsuu", %i[bit_xor char_from_code code_point_of])
+use("shinsuu", [:bit_xor])
 
 def default_port(scheme)
   if scheme == "http"
@@ -473,7 +473,7 @@ every 4 bytes. Pure blue over the bits vocabulary.
     first(ws_frame("hi", [1, 2, 3, 4])) == 129
 """
 def ws_frame(text, key)
-  payload = char_codes(text)
+  payload = text_bytes(text)
   masked = mask_with(payload, key, 0, [])
   header = ws_header(size_of(payload), true)
   retsu::concat_lists(header, retsu::concat_lists(key, masked))
@@ -494,9 +494,9 @@ def ws_unframe(bytes)
   if ws_masked?(bytes[1])
     key = retsu::take_n(retsu::drop_n(bytes, at), 4)
     payload = retsu::take_n(retsu::drop_n(bytes, at + 4), len)
-    chars_of(mask_with(payload, key, 0, []))
+    bytes_text(mask_with(payload, key, 0, []))
   else
-    chars_of(retsu::take_n(retsu::drop_n(bytes, at), len))
+    bytes_text(retsu::take_n(retsu::drop_n(bytes, at), len))
   end
 end
 
@@ -515,7 +515,7 @@ def ws_header(n, masked)
   elsif n < 65536
     [129, pre + 126, n / 256, n % 256]
   else
-    retsu::concat_lists([129, pre + 127], int_bytes(n, 8, :be))
+    retsu::concat_lists([129, pre + 127], int_bytes(n, 8, :big))
   end
 end
 
@@ -526,7 +526,7 @@ def ws_length(bytes, at)
   elsif n7 == 126
     [bytes[at + 1] * 256 + bytes[at + 2], at + 3]
   else
-    [bytes_int(bytes, at + 1, 8, :be), at + 9]
+    [bytes_int(bytes, at + 1, 8, :big), at + 9]
   end
 end
 
@@ -540,28 +540,6 @@ end
 
 def size_of(xs)
   reduce((acc, _x) -> acc + 1, 0, xs)
-end
-
-def char_codes(text)
-  map((c) -> code_point_of(c), chars(text))
-end
-
-def chars_of(codes)
-  str_join(map((n) -> char_from_code(n), codes), "")
-end
-
-def str_join(xs, sep)
-  str_join_more(xs, sep, "", :lead)
-end
-
-def str_join_more(xs, sep, acc, leading)
-  if is_empty(xs)
-    acc
-  elsif leading == :lead
-    str_join_more(rest(xs), sep, "#{acc}#{first(xs)}", :tail)
-  else
-    str_join_more(rest(xs), sep, "#{acc}#{sep}#{first(xs)}", :tail)
-  end
 end
 
 def str_repeat(s, n)
@@ -598,12 +576,10 @@ test "an empty payload frames and unframes"
   assert ws_unframe(f) == ""
 end
 
-# waive B0083: the handshake runs at the socket-pair integration gate against kyuuji
-
 @doc """
 ws_open: the websocket handshake over the tcp seam - connect, send the
-RFC 6455 upgrade with a fixed client key, read the 101 back, and answer
-the connection. The key is deterministic in this first flight (fixed
+RFC 6455 upgrade with a fixed client key, wait at most timeout_ms for the
+101, and answer the connection. The key is deterministic in this first flight (fixed
 16 bytes base64); a seeded-random key joins with the ran bidama at the
 live-socket rung. Pure blue: tcp_connect, tcp_write, tcp_read only.
 
@@ -612,7 +588,7 @@ live-socket rung. Pure blue: tcp_connect, tcp_write, tcp_read only.
 def ws_open(addr, timeout_ms)
   conn = tcp_connect(addr, timeout_ms)
   tcp_write(conn, upgrade_request("dGhlIHNhbXBsZSBub25jZQ=="))
-  read_handshake(conn, "", 0)
+  read_handshake(conn, "", now_ms + timeout_ms)
   conn
 end
 
@@ -626,24 +602,21 @@ def ws_upgrade_ok(head)
   starts_with?(head, "HTTP/1.1 101")
 end
 
-# waive B0083: reached only through ws_open at the same integration gate
-def read_handshake(conn, acc, tries)
-  if tries > 200
+def read_handshake(conn, acc, until)
+  got = if now_ms > until
     raise(:handshake_failed, "the server never answered the upgrade")
   else
-    got = tcp_read(conn, 4096)
-    acc2 = if got.nil?
-      raise(:handshake_failed, "the server closed during the handshake")
-    elsif got == []
-      acc
-    else
-      "#{acc}#{chars_of(got)}"
-    end
-    if ws_upgrade_ok(acc2)
-      acc2
-    else
-      read_handshake(conn, acc2, tries + 1)
-    end
+    net_wait([[conn, :read]], 50)
+    tcp_read(conn, 4096)
+  end
+  if got.nil?
+    raise(:handshake_failed, "the server closed during the handshake")
+  end
+  head = "#{acc}#{bytes_text(got)}"
+  if ws_upgrade_ok(head)
+    head
+  else
+    read_handshake(conn, head, until)
   end
 end
 
@@ -671,4 +644,101 @@ end
 test "a 101 head passes the verdict, anything else does not"
   assert ws_upgrade_ok(unlines(["HTTP/1.1 101 Switching Protocols\r", "\r"]))
   assert not ws_upgrade_ok(unlines(["HTTP/1.1 400 Bad Request\r", "\r"]))
+end
+
+def saying(wire, said)
+  if is_empty(said)
+    tcp_close(wire)
+  else
+    tcp_write(wire, text_bytes(first(said)))
+    sleep_for(20)
+    saying(wire, rest(said))
+  end
+end
+
+def answering(l, said, left)
+  wire = tcp_accept(l)
+  if not wire.nil?
+    sleep_for(50)
+    tcp_read(wire, 4096)
+    saying(wire, said)
+  elsif left > 0
+    sleep_for(5)
+    answering(l, said, left - 1)
+  end
+end
+
+def served(script)
+  me = self
+  spawn(
+    fn()
+      l = tcp_listen("127.0.0.1:0")
+      send(me, [:port, tcp_port(l)])
+      answering(l, script, 400)
+    end
+  )
+  "127.0.0.1:#{receive(%i[port _], 2000)[1]}"
+end
+
+def opened(script, ms)
+  ws_open(served(script), ms)
+end
+
+test "the server these tests speak to says its lines and closes", {
+  kind: :integration,
+  allow: %i[clock network process]
+}
+  l = tcp_listen("127.0.0.1:0")
+  conn = tcp_connect("127.0.0.1:#{tcp_port(l)}", 2000)
+  answering(l, %w[one two], 400)
+  net_wait([[conn, :read]], 2000)
+  assert bytes_text(tcp_read(conn, 100)) == "onetwo"
+end
+
+test "ws_open waits for a server that is slow to answer, and reads an answer sent in two parts", {
+  kind: :integration,
+  allow: %i[clock network process]
+}
+  assert not opened(
+    [unlines(["HTTP/1.1 101 Switching Protocols\r", "\r"])],
+    2000
+  ).nil?
+  assert not opened(
+    ["HTTP/1.1 1", unlines(["01 Switching Protocols\r", "\r"])],
+    2000
+  ).nil?
+end
+
+test "ws_open refuses a server that closes before it answers", {
+  kind: :integration,
+  allow: %i[clock network process]
+}
+  assert raised(() -> opened([], 2000)) == :handshake_failed
+end
+
+def refusal(f)
+  f()
+  nil
+rescue e
+  e.message
+end
+
+test "a server that never upgrades is given its time and no more", {
+  kind: :integration,
+  allow: %i[clock network process]
+}
+  conn = tcp_connect(served(["HTTP/1.1 400 Bad Request"]), 2000)
+  assert refusal(() -> read_handshake(conn, "", now_ms - 1)) ==
+    "the server never answered the upgrade"
+end
+
+test "a frame carries text in any script"
+  assert ws_unframe(ws_frame("取引 ✓", [7, 7, 7, 7])) == "取引 ✓"
+end
+
+test "the longest payload takes the eight-byte length form, and a server's frame has no mask"
+  assert ws_header(65536, true) == [129, 255, 0, 0, 0, 0, 0, 1, 0, 0]
+  assert ws_header(5, false) == [129, 5]
+  assert ws_length([129, 127, 0, 0, 0, 0, 0, 1, 0, 0], 1) == [65536, 10]
+  assert ws_unframe([129, 2, 104, 105]) == "hi"
 end
