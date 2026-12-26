@@ -425,8 +425,39 @@ def supervised_lost(waiting)
   )
 end
 
+def longest_nap()
+  50
+end
+
 @doc """
-supervised_step: one turn of the supervised loop: answer one settled child, or with 500 one request whose handler is gone, then hand the next waiting request to a new child: the next {waiting, metrics, next_id}.
+next_nap: how many milliseconds the next turn may wait for a new request. While an answer is owed it starts at 1 and doubles with each turn in which nothing moved, so an answer waits no longer than it took to make, and one that is long in coming costs no more turns than a quiet server.
+
+    next_nap(50, true, true) #=> 1
+    next_nap(4, false, true) #=> 8
+    next_nap(32, false, true) #=> 50
+    next_nap(1, true, false) #=> 50
+"""
+def next_nap(nap, moving, owing)
+  if not owing
+    longest_nap
+  elsif moving
+    1
+  else
+    blue::min(longest_nap, nap * 2)
+  end
+end
+
+@doc """
+supervised_start: the state supervised_loop begins with: nothing waiting, nothing counted.
+
+    supervised_start[:next_id] #=> 1
+"""
+def supervised_start()
+  {waiting: {}, metrics: metrics_empty, next_id: 1, nap: longest_nap}
+end
+
+@doc """
+supervised_step: one turn of the supervised loop: answer one settled child, or with 500 one request whose handler is gone, then hand the next waiting request to a new child: the next {waiting, metrics, next_id, nap}.
 
     procedure?(supervised_step) #=> true
 """
@@ -453,29 +484,26 @@ def supervised_step(l, health, handler, policy, state)
   else
     supervised_answer_one(waiting, m, first(rest(settled)), last(settled))
   end
-  ready = net_wait([[l, :read]], 50)
-  if ready.nil?
-    {
-      waiting: first(after_drain),
-      metrics: second(after_drain),
-      next_id: state[:next_id]
-    }
-  else
-    handed = supervised_dispatch(l, health, handler, policy, state[:next_id])
-    if handed.nil?
-      {
-        waiting: first(after_drain),
-        metrics: second(after_drain),
-        next_id: state[:next_id]
-      }
-    else
-      {
-        waiting: assoc(first(after_drain), handed[:id], handed),
-        metrics: second(after_drain),
-        next_id: handed[:id] + 1
-      }
-    end
+  left = first(after_drain)
+  handed = if not net_wait([[l, :read]], state[:nap] or longest_nap).nil?
+    supervised_dispatch(l, health, handler, policy, state[:next_id])
   end
+  waiting_now = if handed.nil?
+    left
+  else
+    assoc(left, handed[:id], handed)
+  end
+  moved = settled != :none or not lost.nil? or not handed.nil?
+  {
+    waiting: waiting_now,
+    metrics: second(after_drain),
+    next_id: if handed.nil?
+      state[:next_id]
+    else
+      handed[:id] + 1
+    end,
+    nap: next_nap(state[:nap] or longest_nap, moved, waiting_now != {})
+  }
 end
 
 # waive B0083: integration debt recorded 2026-11-17: over-the-wire serve tests wait on parked I/O (ASYNC A3); monban's real docker-push e2e is the lock
@@ -484,8 +512,10 @@ serve_supervised: serve with each handler run as a supervised process.
 
 The root keeps the listener and every wire; a child computes one response and
 sends it back, so a handler that raises is contained by its process and
-restarted by its supervisor, and a slow handler delays no other request. Each
-request has a supervisor of its own, stopped with the answer, so an answered
+restarted by its supervisor. A handler that waits with `receive`, `sleep_for` or
+`net_wait` delays no other request; one that waits with `sleep_ms`,
+`http_request` or `exec_capture` holds the whole server until it is done (blue
+docs/ASYNC.md, A3). Each request has a supervisor of its own, stopped with the answer, so an answered
 request leaves nothing in memory.
 
     procedure?(serve_supervised) #=> true
@@ -500,13 +530,7 @@ def serve_supervised(addr, health, handler, _service, listening?, policy?)
       ]
     )
   )
-  supervised_loop(
-    l,
-    health,
-    handler,
-    p,
-    {waiting: {}, metrics: metrics_empty, next_id: 1}
-  )
+  supervised_loop(l, health, handler, p, supervised_start)
 end
 
 @doc """
@@ -2260,7 +2284,7 @@ end
 
 test "a request whose handler was stopped is answered with 500 and leaves the table", {
   kind: :integration,
-  allow: %i[network process]
+  allow: %i[clock network process]
 }
   l = http_listen("127.0.0.1:0")
   sup = request_supervisor({max_restarts: 0})
@@ -2288,6 +2312,36 @@ test "a request whose handler was stopped is answered with 500 and leaves the ta
   assert stopped[:metrics]["count"] == 1
 end
 
+test "an answer that is owed is looked for at once, then less and less often", {
+  kind: :integration,
+  allow: %i[clock network process]
+}
+  l = http_listen("127.0.0.1:0")
+  conn = tcp_connect("127.0.0.1:#{http_listener_port(l)}", 2000)
+  tcp_write(
+    conn,
+    unlines(["GET /x HTTP/1.1\r", "Host: t\r", "Connection: close\r", "\r"])
+  )
+  net_wait([[l, :read]], 2000)
+  slow = fn(_r)
+    receive(:go, 60000)
+    text(200, "ok")
+  end
+  turn = fn(s, _i)
+    supervised_step(l, "/healthz", slow, serve_policy_defaults, s)
+  end
+  first_turn = turn(supervised_start, 0)
+  assert first_turn[:nap] == 1
+  waited = reduce(turn, first_turn, range(5))
+  assert waited[:nap] == 32
+  assert waited[:next_id] == 2
+  send(self, [:response, 1, text(200, "ok")])
+  done = turn(waited, 0)
+  assert done[:waiting] == {}
+  assert done[:nap] == longest_nap
+  tcp_close(conn)
+end
+
 test "a quiet listener: the loop adopts no child and keeps its state", {
   kind: :integration,
   allow: %i[network process]
@@ -2297,7 +2351,7 @@ test "a quiet listener: the loop adopts no child and keeps its state", {
   health = "/healthz"
   h = (_r) -> text(200, "ok")
   assert supervised_dispatch(l, health, h, policy, 1).nil?
-  state = {waiting: {}, metrics: metrics_empty, next_id: 1}
+  state = supervised_start
   assert supervised_step(l, health, h, policy, state) == state
 end
 
@@ -2320,7 +2374,7 @@ test "a step takes a settled child's reply out of the mailbox", {
   l = http_listen("127.0.0.1:0")
   policy = {max_restarts: 5, window_ms: 60000, backoff_ms: [10]}
   send(self, [:response, 99, text(200, "late")])
-  state = {waiting: {}, metrics: metrics_empty, next_id: 1}
+  state = supervised_start
   assert supervised_step(
     l,
     "/healthz",
