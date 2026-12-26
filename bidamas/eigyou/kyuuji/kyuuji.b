@@ -411,7 +411,22 @@ def supervised_answer_one(waiting, m, id, resp)
 end
 
 @doc """
-supervised_step: one turn of the supervised loop: answer one settled child, then hand the next waiting request to a new child: the next {waiting, metrics, next_id}.
+supervised_lost: the ids of waiting requests nobody will answer any more: their supervisor has no child left, because the handler passed a limit no `rescue` catches or was stopped. Ask it when no response waits in the mailbox: a child that answered and finished has left too.
+
+    supervised_lost({}) #=> []
+"""
+def supervised_lost(waiting)
+  filter(
+    fn(id)
+      sup = get(waiting, id)[:sup]
+      not sup.nil? and empty?(children(sup))
+    end,
+    jisho::keys(waiting)
+  )
+end
+
+@doc """
+supervised_step: one turn of the supervised loop: answer one settled child, or with 500 one request whose handler is gone, then hand the next waiting request to a new child: the next {waiting, metrics, next_id}.
 
     procedure?(supervised_step) #=> true
 """
@@ -423,7 +438,17 @@ def supervised_step(l, health, handler, policy, state)
   rescue _e
     :none
   end
-  after_drain = if settled == :none
+  lost = if settled == :none
+    first(supervised_lost(waiting))
+  end
+  after_drain = if not lost.nil?
+    supervised_answer_one(
+      waiting,
+      m,
+      lost,
+      text(500, unlines(["the handler was stopped before it answered"]))
+    )
+  elsif settled == :none
     [waiting, m]
   else
     supervised_answer_one(waiting, m, first(rest(settled)), last(settled))
@@ -2231,6 +2256,36 @@ test "a supervised server's policy fills unset fields from the defaults and its 
   assert procedure?(supervised_loop)
   assert procedure?(supervised_step)
   assert procedure?(supervised_dispatch)
+end
+
+test "a request whose handler was stopped is answered with 500 and leaves the table", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  l = http_listen("127.0.0.1:0")
+  sup = request_supervisor({max_restarts: 0})
+  child = supervisor_adopt(sup, () -> receive(:never), [])
+  row = {
+    id: 4,
+    started: now_ms,
+    sup:,
+    req: {
+      exchange: :gone,
+      method: "GET",
+      path: "/x",
+      query: "",
+      headers: [],
+      body: ""
+    }
+  }
+  state = {waiting: {4 => row}, metrics: metrics_empty, next_id: 5}
+  turn = (s) -> supervised_step(l, "/health", (_r) -> text(200, "ok"), {}, s)
+  running = turn(state)
+  assert get(running[:waiting], 4)[:sup] == sup
+  exit(child, :kill)
+  stopped = turn(running)
+  assert stopped[:waiting] == {}
+  assert stopped[:metrics]["count"] == 1
 end
 
 test "a quiet listener: the loop adopts no child and keeps its state", {

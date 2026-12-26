@@ -184,5 +184,11 @@
     "file": "kyuuji.b",
     "find": "      exit(row[:sup], :shutdown)\n",
     "replace": "      nil\n"
+  },
+  {
+    "name": "a request whose handler is gone is answered",
+    "file": "kyuuji.b",
+    "find": "    first(supervised_lost(waiting))\n",
+    "replace": "    nil\n"
   }
 ]
