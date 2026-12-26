@@ -485,6 +485,8 @@ the length forms (7 bit, 126 two-byte, 127 eight-byte), applies the
 mask when present, and answers the payload as text.
 
     ws_unframe(ws_frame("hi", [1, 2, 3, 4])) == "hi"
+
+    ws_unframe([129, 2, 104, 105]) #=> "hi"
 """
 def ws_unframe(bytes)
   _opcode = bytes[0] - 128
@@ -513,7 +515,7 @@ def ws_header(n, masked)
   if n < 126
     [129, pre + n]
   elsif n < 65536
-    [129, pre + 126, n / 256, n % 256]
+    retsu::concat_lists([129, pre + 126], int_bytes(n, 2, :big))
   else
     retsu::concat_lists([129, pre + 127], int_bytes(n, 8, :big))
   end
@@ -569,6 +571,8 @@ test "a 200-byte payload takes the two-byte length form"
   f = ws_frame(long, [9, 9, 9, 9])
   assert f[1] % 128 == 126
   assert ws_unframe(f) == long
+  assert ws_header(200, true) == [129, 254, 0, 200]
+  assert ws_header(65535, false) == [129, 126, 255, 255]
 end
 
 test "an empty payload frames and unframes"
