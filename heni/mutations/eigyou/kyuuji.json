@@ -178,5 +178,11 @@
     "file": "kyuuji.b",
     "find": "  if resp[:socket] != nil\n",
     "replace": "  if false\n"
+  },
+  {
+    "name": "an answered request lets its supervisor go",
+    "file": "kyuuji.b",
+    "find": "      exit(row[:sup], :shutdown)\n",
+    "replace": "      nil\n"
   }
 ]

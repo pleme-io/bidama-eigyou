@@ -343,23 +343,41 @@ def supervised_child(health, handler)
 end
 
 @doc """
-supervised_dispatch: take the next waiting request off the listener and adopt a child process to answer it, keeping the wire in the root: the waiting row {id, started, req}, or nil when none waits.
+request_supervisor: the supervisor of one request, restarting its child as the policy says; stopping it forgets the child, finished or not.
+
+    alive?(request_supervisor({})) #=> true
+"""
+def request_supervisor(policy)
+  supervisor(
+    :one_for_one,
+    [],
+    get_or(policy, :max_restarts, 5),
+    {
+      window_ms: get_or(policy, :window_ms, nil),
+      backoff_ms: get_or(policy, :backoff_ms, [])
+    }
+  )
+end
+
+@doc """
+supervised_dispatch: take the next waiting request off the listener and adopt a child process to answer it, keeping the wire in the root: the waiting row {id, started, req, sup}, or nil when none waits.
 
     procedure?(supervised_dispatch) #=> true
 """
-def supervised_dispatch(l, health, handler, sup, next_id)
+def supervised_dispatch(l, health, handler, policy, next_id)
   req = http_next_request(l, 0)
   if req.nil?
     nil
   else
     started = now_ms
     plain = dissoc(req, :exchange)
+    sup = request_supervisor(policy)
     supervisor_adopt(
       sup,
       supervised_child(health, handler),
       [plain, self, next_id]
     )
-    {id: next_id, started:, req:}
+    {id: next_id, started:, req:, sup:}
   end
 end
 
@@ -375,6 +393,9 @@ def supervised_answer_one(waiting, m, id, resp)
   else
     wire_resp = wire(resp)
     answer_wire(row[:req], wire_resp)
+    if not row[:sup].nil?
+      exit(row[:sup], :shutdown)
+    end
     write_stderr(
       unlines(
         [
@@ -394,7 +415,7 @@ supervised_step: one turn of the supervised loop: answer one settled child, then
 
     procedure?(supervised_step) #=> true
 """
-def supervised_step(l, health, handler, sup, state)
+def supervised_step(l, health, handler, policy, state)
   waiting = state[:waiting]
   m = state[:metrics]
   settled = begin
@@ -415,7 +436,7 @@ def supervised_step(l, health, handler, sup, state)
       next_id: state[:next_id]
     }
   else
-    handed = supervised_dispatch(l, health, handler, sup, state[:next_id])
+    handed = supervised_dispatch(l, health, handler, policy, state[:next_id])
     if handed.nil?
       {
         waiting: first(after_drain),
@@ -438,21 +459,14 @@ serve_supervised: serve with each handler run as a supervised process.
 
 The root keeps the listener and every wire; a child computes one response and
 sends it back, so a handler that raises is contained by its process and
-restarted by the supervisor, and a slow handler delays no other request.
+restarted by its supervisor, and a slow handler delays no other request. Each
+request has a supervisor of its own, stopped with the answer, so an answered
+request leaves nothing in memory.
 
     procedure?(serve_supervised) #=> true
 """
 def serve_supervised(addr, health, handler, _service, listening?, policy?)
   p = policy or serve_policy_defaults
-  sup = supervisor(
-    :one_for_one,
-    [],
-    get_or(p, :max_restarts, 5),
-    {
-      window_ms: get_or(p, :window_ms, nil),
-      backoff_ms: get_or(p, :backoff_ms, [])
-    }
-  )
   l = http_listen(addr, listening or {})
   write_stderr(
     unlines(
@@ -465,7 +479,7 @@ def serve_supervised(addr, health, handler, _service, listening?, policy?)
     l,
     health,
     handler,
-    sup,
+    p,
     {waiting: {}, metrics: metrics_empty, next_id: 1}
   )
 end
@@ -475,13 +489,13 @@ supervised_loop: run supervised_step forever, each turn on the state the one bef
 
     procedure?(supervised_loop) #=> true
 """
-def supervised_loop(l, health, handler, sup, state)
+def supervised_loop(l, health, handler, policy, state)
   supervised_loop(
     l,
     health,
     handler,
-    sup,
-    supervised_step(l, health, handler, sup, state)
+    policy,
+    supervised_step(l, health, handler, policy, state)
   )
 end
 
@@ -2224,12 +2238,12 @@ test "a quiet listener: the loop adopts no child and keeps its state", {
   allow: %i[network process]
 }
   l = http_listen("127.0.0.1:0")
-  sup = supervisor(:one_for_one, [], 5, {window_ms: 60000, backoff_ms: [10]})
+  policy = {max_restarts: 5, window_ms: 60000, backoff_ms: [10]}
   health = "/healthz"
   h = (_r) -> text(200, "ok")
-  assert supervised_dispatch(l, health, h, sup, 1).nil?
+  assert supervised_dispatch(l, health, h, policy, 1).nil?
   state = {waiting: {}, metrics: metrics_empty, next_id: 1}
-  assert supervised_step(l, health, h, sup, state) == state
+  assert supervised_step(l, health, h, policy, state) == state
 end
 
 test "a supervised child sends its answer, and a request it cannot answer becomes a 500"
@@ -2249,11 +2263,16 @@ test "a step takes a settled child's reply out of the mailbox", {
   allow: %i[network process]
 }
   l = http_listen("127.0.0.1:0")
-  sup = supervisor(:one_for_one, [], 5, {window_ms: 60000, backoff_ms: [10]})
+  policy = {max_restarts: 5, window_ms: 60000, backoff_ms: [10]}
   send(self, [:response, 99, text(200, "late")])
   state = {waiting: {}, metrics: metrics_empty, next_id: 1}
-  assert supervised_step(l, "/healthz", (_r) -> text(200, "ok"), sup, state) ==
+  assert supervised_step(
+    l,
+    "/healthz",
+    (_r) -> text(200, "ok"),
+    policy,
     state
+  ) == state
   assert receive(%i[response _ _], 0, :none) == :none
 end
 
@@ -2271,4 +2290,15 @@ test "an idle metered turn answers nothing and keeps its metrics", {
     m,
     "svc"
   ) == m
+end
+
+test "an answered request leaves no supervisor and no child behind"
+  sup = request_supervisor({max_restarts: 1})
+  child = supervisor_adopt(sup, () -> nil)
+  row = {id: 3, started: now_ms, req: request("GET", "/x", ""), sup:}
+  assert alive?(sup)
+  out = supervised_answer_one({3 => row}, metrics_empty, 3, text(200, "y"))
+  assert first(out) == {}
+  assert not alive?(sup)
+  assert not alive?(child)
 end
