@@ -190,5 +190,11 @@
     "file": "kyuuji.b",
     "find": "    first(supervised_lost(waiting))\n",
     "replace": "    nil\n"
+  },
+  {
+    "name": "an owed answer is looked for at once",
+    "file": "kyuuji.b",
+    "find": "  elsif moving\n    1\n",
+    "replace": "  elsif moving\n    longest_nap\n"
   }
 ]
