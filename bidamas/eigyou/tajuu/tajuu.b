@@ -20,6 +20,7 @@ stream-id parity, flow-control windows) is not here.
 use("kyohi", %i[ok ok? refusal refusal_of refused value])
 use("retsu", %i[first is_empty size slice])
 use("shinsuu", %i[be_bytes be_value bit_at bytes_hex hex_bytes])
+use("tesuto/tansaku", [:prove])
 
 @doc """
 preface: The 24 octets a client sends first on every HTTP/2 connection (§3.4).
@@ -1274,4 +1275,76 @@ test "frames that arrive after this end reset a stream are discarded, not refuse
     e
   end
   assert wrong.kind == :usage
+end
+
+def other_side(side)
+  if side == :a
+    :b
+  else
+    :a
+  end
+end
+
+def two_peers(message, s)
+  if message[0] == :send
+    peer_sends(message[1], message[2], s)
+  else
+    peer_reads(message[1], s)
+  end
+end
+
+def peer_sends(side, frame, s)
+  flying = get(s[:sent], side)
+  went = step(get(s[:at], side), :send, frame[0], frame[1], 1)
+  if size(flying) < 2 and ok?(went)
+    {
+      **s,
+      at: assoc(s[:at], side, value(went)[:state]),
+      sent: assoc(s[:sent], side, append(flying, [frame]))
+    }
+  end
+end
+
+def peer_reads(side, s)
+  flying = get(s[:sent], other_side(side))
+  if size(flying) > 0
+    frame = flying[0]
+    came = step(get(s[:at], side), :recv, frame[0], frame[1], 1)
+    left = {**s, sent: assoc(s[:sent], other_side(side), drop(1, flying))}
+    if ok?(came)
+      {**left, at: assoc(s[:at], side, value(came)[:state])}
+    else
+      {**left, fault: first(refusal_of(came))}
+    end
+  end
+end
+
+test "two peers that send only what step allows never fault each other, with two frames in flight each way"
+  frames = [
+    [:headers, false],
+    [:headers, true],
+    [:data, false],
+    [:data, true],
+    [:rst_stream, false],
+    [:window_update, false]
+  ]
+  sends = (side) -> map((f) -> [:send, side, f], frames)
+  o = prove(
+    {
+      start: [{at: {a: :idle, b: :idle}, sent: {a: [], b: []}, fault: nil}],
+      moves: fn(s)
+        opened = if s[:at][:b] == :idle
+          []
+        else
+          sends(:b)
+        end
+        append([%i[read a], %i[read b]], sends(:a), opened)
+      end,
+      step: two_peers,
+      always: [["no fault", (s) -> s[:fault].nil?]],
+      sometimes: [["both close", (s) -> s[:at] == {a: :closed, b: :closed}]]
+    },
+    {}
+  )
+  assert o[:states] > 100
 end

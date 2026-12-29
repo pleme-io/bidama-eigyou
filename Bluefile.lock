@@ -1,13 +1,22 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:0a9d0f3dff53f75ce22c13213c4cb8a784df6142e749f780d2c1b808b3d41e55",
+  "bluefile_b3": "b3:588ac31a5ee6e229c065cbf60886c6490fd2a7166745c0995b3b0dd760ec6183",
   "manifest": {
     "schema": 1,
     "name": "bidama-eigyou",
     "version": "0.1.0",
     "needs": {},
     "when": "anytime",
-    "sources": {},
+    "sources": {
+      "bidama-gurafu": {
+        "url": "github:pleme-io/bidama-gurafu",
+        "dir": "bidamas"
+      },
+      "bidama-tesuto": {
+        "url": "github:pleme-io/bidama-tesuto",
+        "dir": "bidamas"
+      }
+    },
     "packages": [
       "bidamas"
     ],
@@ -27,5 +36,18 @@
     "catalog": "bidamas/CATALOG.md",
     "coverage": "gen/test-beside.b"
   },
-  "sources": {}
+  "sources": {
+    "bidama-gurafu": {
+      "url": "github:pleme-io/bidama-gurafu",
+      "rev": "cb60fcef53dea7a9e68c9163656085fc998d816c",
+      "narHash": "sha256-GiH7TseUyXWNUpjNFtjsBtGdSwhIeq1zOBKGGdVqWYs=",
+      "storePath": "/nix/store/6q0lnlym81nbvmigz5gify71bm9h3l66-source"
+    },
+    "bidama-tesuto": {
+      "url": "github:pleme-io/bidama-tesuto",
+      "rev": "6cfff19ccfa8e9308d78f6abf4a6957b16818f33",
+      "narHash": "sha256-Jkb1Kfelm8MXUoBskkQ5QNmvo5PyKK3HXXXWdL3VSd4=",
+      "storePath": "/nix/store/kfsv808knp48rf2vrraazhglpf0cfnjr-source"
+    }
+  }
 }

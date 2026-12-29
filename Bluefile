@@ -1,4 +1,6 @@
 package("bidama-eigyou", "0.1.0")
+source("bidama-gurafu", "github:pleme-io/bidama-gurafu", "bidamas")
+source("bidama-tesuto", "github:pleme-io/bidama-tesuto", "bidamas")
 
 packages("bidamas")
 catalog("bidamas/CATALOG.md")

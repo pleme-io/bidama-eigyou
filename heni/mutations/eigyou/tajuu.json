@@ -148,5 +148,11 @@
     "file": "tajuu.b",
     "find": "if end_stream and member?(kind, %i[headers data])",
     "replace": "if false"
+  },
+  {
+    "name": "a reset stream forgets frames may still be in flight",
+    "file": "tajuu.b",
+    "find": "    if member?(state, %i[open half_closed_local])\n      :closed_after_reset",
+    "replace": "    if member?(state, %i[open half_closed_local])\n      :closed"
   }
 ]
