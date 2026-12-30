@@ -720,20 +720,17 @@ test "ws_open refuses a server that closes before it answers", {
   assert raised(() -> opened([], 2000)) == :handshake_failed
 end
 
-def refusal(f)
-  f()
-  nil
-rescue e
-  e.message
-end
-
 test "a server that never upgrades is given its time and no more", {
   kind: :integration,
   allow: %i[clock network process]
 }
   conn = tcp_connect(served(["HTTP/1.1 400 Bad Request"]), 2000)
-  assert refusal(() -> read_handshake(conn, "", now_ms - 1)) ==
-    "the server never answered the upgrade"
+  why = begin
+    read_handshake(conn, "", now_ms - 1)
+  rescue e
+    e.message
+  end
+  assert why == "the server never answered the upgrade"
 end
 
 test "a frame carries text in any script"
